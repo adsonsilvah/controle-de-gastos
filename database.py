@@ -1,6 +1,7 @@
 import sqlite3
 import os
 import json
+import uuid
 from typing import List, Dict, Optional, Tuple
 from parsers.base import Transaction
 
@@ -109,6 +110,18 @@ def init_db():
         categoria TEXT NOT NULL,
         dia_vencimento INTEGER DEFAULT 10,
         ativo INTEGER DEFAULT 1
+    )
+    """)
+
+    # Tabela de patrimônio, reservas e metas financeiras
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS patrimonio_metas (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        nome TEXT NOT NULL UNIQUE,
+        tipo TEXT NOT NULL,
+        valor_atual REAL NOT NULL DEFAULT 0.0,
+        valor_meta REAL NOT NULL DEFAULT 0.0,
+        atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
     """)
     
@@ -491,11 +504,104 @@ def set_config(key: str, value: str):
     conn.commit()
     conn.close()
 
+def add_manual_transaction(
+    data: str,
+    banco: str,
+    conta_tipo: str,
+    descricao: str,
+    valor: float,
+    tipo_movimentacao: str,
+    categoria: str,
+) -> str:
+    t_id = f"manual_{uuid.uuid4().hex[:16]}"
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+    INSERT INTO transacoes
+    (id, data, banco, conta_tipo, descricao, valor, tipo_movimentacao, categoria, documento, arquivo_origem)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 'LANCAMENTO_MANUAL')
+    """, (t_id, data, banco, conta_tipo, descricao.strip(), round(abs(float(valor)), 2), tipo_movimentacao, categoria))
+    conn.commit()
+    conn.close()
+    return t_id
+
+def delete_transaction(transaction_id: str) -> bool:
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM transacoes WHERE id = ?", (transaction_id,))
+    deleted = cursor.rowcount > 0
+    conn.commit()
+    conn.close()
+    return deleted
+
+def get_patrimonio_metas() -> List[Dict]:
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM patrimonio_metas ORDER BY tipo ASC, nome ASC")
+    rows = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return rows
+
+def upsert_patrimonio_meta(nome: str, tipo: str, valor_atual: float, valor_meta: float = 0.0):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+    INSERT INTO patrimonio_metas (nome, tipo, valor_atual, valor_meta, atualizado_em)
+    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(nome) DO UPDATE SET
+        tipo = excluded.tipo,
+        valor_atual = excluded.valor_atual,
+        valor_meta = excluded.valor_meta,
+        atualizado_em = CURRENT_TIMESTAMP
+    """, (nome.strip(), tipo, round(float(valor_atual), 2), round(float(valor_meta), 2)))
+    conn.commit()
+    conn.close()
+
+def delete_patrimonio_meta(item_id: int):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM patrimonio_metas WHERE id = ?", (item_id,))
+    conn.commit()
+    conn.close()
+
+def backup_database(dest_path: str):
+    """Cria uma cópia consistente do banco SQLite usando a API nativa de backup."""
+    os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
+    src = sqlite3.connect(DB_PATH)
+    dst = sqlite3.connect(dest_path)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+
+def restore_database(src_path: str):
+    """Valida e restaura um backup SQLite, mantendo uma cópia de segurança (.bak)."""
+    check = sqlite3.connect(src_path)
+    try:
+        tables = {r[0] for r in check.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "transacoes" not in tables:
+            raise ValueError("O arquivo selecionado não é um backup válido do Finanças.")
+    finally:
+        check.close()
+
+    if os.path.exists(DB_PATH):
+        backup_database(DB_PATH + ".bak")
+
+    src = sqlite3.connect(src_path)
+    dst = sqlite3.connect(DB_PATH)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    init_db()
+
 def clear_all_data():
     init_db()
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM transacoes")
+    cursor.execute("DELETE FROM transacoes WHERE arquivo_origem != 'LANCAMENTO_MANUAL' OR arquivo_origem IS NULL")
     cursor.execute("DELETE FROM contracheques")
     cursor.execute("DELETE FROM arquivos_processados")
     conn.commit()

@@ -1,4 +1,3 @@
 #!/bin/bash
 cd "$(dirname "$0")"
-source .venv/bin/activate
-streamlit run app.py --server.port=8501 --server.headless=true --server.runOnSave=true
+exec .venv/bin/python desktop_app.py

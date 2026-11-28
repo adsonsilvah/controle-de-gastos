@@ -1,6 +1,8 @@
 import re
+import calendar
+from datetime import date, timedelta
 import pandas as pd
-from typing import List, Dict, Tuple
+from typing import List, Dict, Tuple, Optional
 
 def add_months(ym: str, n: int) -> str:
     year, month = map(int, ym.split("-"))
@@ -361,3 +363,61 @@ def calculate_income_division(
         })
 
     return pd.DataFrame(result_rows)
+
+
+def get_upcoming_bills(
+    df_all: pd.DataFrame,
+    custom_fixed: Optional[List[Dict]] = None,
+    days_ahead: int = 7,
+    today: Optional[date] = None,
+) -> List[Dict]:
+    """
+    Retorna boletos importados e gastos fixos cadastrados com vencimento nos próximos
+    `days_ahead` dias (incluindo boletos vencidos há até 3 dias).
+    """
+    ref = today or date.today()
+    alerts: List[Dict] = []
+
+    # 1. Boletos importados no banco
+    if df_all is not None and not df_all.empty:
+        boletos = df_all[
+            (df_all["conta_tipo"].str.lower() == "boleto")
+            | (df_all["banco"].str.lower() == "boleto")
+        ]
+        for _, r in boletos.iterrows():
+            try:
+                dt_venc = date.fromisoformat(str(r["data"])[:10])
+            except ValueError:
+                continue
+            delta = (dt_venc - ref).days
+            if -3 <= delta <= days_ahead:
+                alerts.append({
+                    "titulo": str(r["descricao"]).replace("Boleto: ", "").strip(),
+                    "vencimento": dt_venc.strftime("%d/%m"),
+                    "dias_restantes": delta,
+                    "valor": float(r["valor"]),
+                    "origem": "Boleto",
+                })
+
+    # 2. Gastos fixos manuais com dia de vencimento
+    for item in (custom_fixed or []):
+        dia = int(item.get("dia_vencimento") or 10)
+        # Verifica no mês atual e no próximo mês (para viradas de mês)
+        for month_offset in (0, 1):
+            y = ref.year + (ref.month - 1 + month_offset) // 12
+            m = (ref.month - 1 + month_offset) % 12 + 1
+            last_day = calendar.monthrange(y, m)[1]
+            dt_venc = date(y, m, min(dia, last_day))
+            delta = (dt_venc - ref).days
+            if 0 <= delta <= days_ahead:
+                alerts.append({
+                    "titulo": str(item["nome"]),
+                    "vencimento": dt_venc.strftime("%d/%m"),
+                    "dias_restantes": delta,
+                    "valor": float(item["valor"]),
+                    "origem": str(item["banco"]),
+                })
+                break
+
+    alerts.sort(key=lambda x: (x["dias_restantes"], -x["valor"]))
+    return alerts

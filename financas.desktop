@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Finanças
+Comment=Controle financeiro pessoal offline
+Exec="/home/adson/Projects/finanças/run.sh"
+Path=/home/adson/Projects/finanças
+Icon=/home/adson/Projects/finanças/financas.svg
+Terminal=false
+Categories=Office;Finance;
+StartupWMClass=desktop_app.py
