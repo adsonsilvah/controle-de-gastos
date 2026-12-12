@@ -153,7 +153,8 @@ DEFAULT_RULES = [
         "Despesa",
         [
             r"tarifa pacote", r"tarifa de servico", r"anuidade diferenciada",
-            r"anuidade", r"\biof\b", r"juros rotativo", r"multa", r"taxa de manutencao"
+            r"anuidade", r"\biof\b", r"juros rotativo", r"multa", r"taxa de manutencao",
+            r"parc\.?\s*autom[aá]tico", r"parcelamento\s+autom[aá]tico"
         ]
     ),
     # 15. Salário & Benefícios

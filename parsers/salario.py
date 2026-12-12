@@ -74,6 +74,7 @@ class SalarioParser:
 
                 in_items = False
                 in_base = False
+                is_13_salario = False
                 fgts_total = 0.0
                 inss_total = 0.0
                 outros_desc_total = 0.0
@@ -116,8 +117,10 @@ class SalarioParser:
                         if m_item:
                             cod = m_item.group(1)
                             raw_desc = m_item.group(2).strip()
-                            # Remove quantidade numérica no final da descrição se houver (ex: "Salário Base   220")
-                            desc_clean = re.sub(r"\s+\d+$", "", raw_desc).strip()
+                            # Remove quantidade numérica no final da descrição se houver (ex: "Salário Base   220", "Horas Extras 60%   0.2")
+                            desc_clean = re.sub(r"\s+", " ", re.sub(r"\s+\d+(?:[.,]\d+)?$", "", raw_desc)).strip()
+                            if "13º" in desc_clean.lower() or "13sal" in desc_clean.lower():
+                                is_13_salario = True
                             val_str = m_item.group(3)
                             valor = clean_br_number(val_str)
 
@@ -129,19 +132,27 @@ class SalarioParser:
 
                             if is_desconto:
                                 full_desc = f"{desc_clean} - Desconto em Folha{ref_label}"
-                                cat, _ = categorize(desc_clean, original_tipo="Saída", user_rules=user_rules)
-                                if "inss" in desc_clean.lower():
-                                    cat = "Impostos & INSS (Folha)"
-                                    inss_total += valor
-                                else:
+                                is_adiant_13 = cod == "0514" or (
+                                    "adiantamento" in desc_clean.lower() and ("13" in desc_clean.lower() or is_13_salario)
+                                )
+                                if is_adiant_13:
+                                    cat = "Transferência / Fatura"
+                                    tipo_mov = "Transferência / Fatura"
                                     outros_desc_total += valor
+                                else:
+                                    cat, tipo_mov = categorize(desc_clean, original_tipo="Saída", user_rules=user_rules)
+                                    if "inss" in desc_clean.lower():
+                                        cat = "Impostos & INSS (Folha)"
+                                        inss_total += valor
+                                    else:
+                                        outros_desc_total += valor
                                 t = Transaction(
                                     data=data_pagamento_iso,
                                     banco="Contracheque / Salário",
                                     conta_tipo="Folha de Pagamento",
                                     descricao=full_desc,
                                     valor=valor,
-                                    tipo_movimentacao="Despesa",
+                                    tipo_movimentacao=tipo_mov,
                                     categoria=cat,
                                     documento=f"{cod}-{referencia}",
                                     arquivo_origem=file_path
@@ -165,16 +176,19 @@ class SalarioParser:
                                 transactions.append(t)
 
                     elif in_base:
-                        # Captura depósito de FGTS do mês (códigos 1330 e 1350)
+                        # Captura depósito de FGTS do mês (códigos 1330, 1331 e 1350)
                         m_base = item_regex.match(l)
                         if m_base:
                             cod = m_base.group(1)
                             val_str = m_base.group(3)
-                            if cod in ("1330", "1350"):
+                            if cod in ("1330", "1331", "1350"):
                                 fgts_total += clean_br_number(val_str)
 
+                base_ref = referencia or data_pagamento_iso[:7]
+                meta_ref = f"{base_ref} (13º Salário)" if is_13_salario and "13" not in base_ref else base_ref
+
                 metadata = {
-                    "referencia": referencia or data_pagamento_iso[:7],
+                    "referencia": meta_ref,
                     "data_pagamento": data_pagamento_iso,
                     "empresa": empresa,
                     "funcao": funcao,

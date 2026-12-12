@@ -420,7 +420,7 @@ with tab_plan:
         if not df_cc_plan.empty:
             cc_match = df_cc_plan[df_cc_plan["data_pagamento"].str.startswith(mes_plan)]
             if not cc_match.empty:
-                sal_padrao = float(cc_match.iloc[0]["salario_liquido"])
+                sal_padrao = round(float(cc_match["salario_liquido"].sum()), 2)
 
         renda_base = p2.number_input("Renda base (R$)", min_value=100.0, value=sal_padrao, step=50.0)
         vavt_total = database.get_benefits_monthly_total()

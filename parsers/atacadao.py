@@ -68,10 +68,23 @@ class AtacadaoParser:
                         else:
                             trans_year = invoice_year
 
-                        # Se for parcela 2/N, 3/N etc. com data antiga da compra original, alinha ao mês de competência da fatura
-                        parc_match = re.search(r"-\s*(\d+)/(\d+)$", desc)
-                        if parc_match and int(parc_match.group(1)) > 1 and month != invoice_month:
-                            p_atual = int(parc_match.group(1))
+                        # Se for parcela 2/N, 3/N etc. (no fim ou no meio, ex: "Parc. Automático 5/8 R$701,11"), normaliza e alinha à fatura
+                        p_atual = p_total = None
+                        parc_end = re.search(r"-\s*(\d{1,2})/(\d{1,2})$", desc)
+                        if parc_end:
+                            pa, pt = int(parc_end.group(1)), int(parc_end.group(2))
+                            if 1 <= pa <= pt <= 60:
+                                p_atual, p_total = pa, pt
+                        else:
+                            parc_mid = re.search(r"(?:^|\s)(\d{1,2})/(\d{1,2})(?=\s|$)", desc)
+                            if parc_mid:
+                                pa, pt = int(parc_mid.group(1)), int(parc_mid.group(2))
+                                if 1 <= pa <= pt <= 60:
+                                    p_atual, p_total = pa, pt
+                                    base_desc = re.sub(r"\s+", " ", (desc[:parc_mid.start()] + " " + desc[parc_mid.end():])).strip(" -")
+                                    desc = f"{base_desc} - {p_atual}/{p_total}"
+
+                        if p_atual and p_atual > 1 and month != invoice_month:
                             total_months = (trans_year * 12 + (month - 1)) + (p_atual - 1)
                             eff_year = total_months // 12
                             eff_month = (total_months % 12) + 1
@@ -79,13 +92,18 @@ class AtacadaoParser:
                             data_iso = f"{eff_year:04d}-{eff_month:02d}-{day_clamped:02d}"
                         else:
                             data_iso = f"{trans_year:04d}-{month:02d}-{day:02d}"
-                        
+
                         valor = clean_br_number(raw_val)
-                        is_credit = raw_val.endswith("-") or "pagamento de fatura" in desc.lower()
-                        
-                        if is_credit:
+                        desc_l = desc.lower()
+                        is_payment = "pagamento de fatura" in desc_l or "pagamento recebido" in desc_l
+                        is_credit = raw_val.endswith("-") or "estorno" in desc_l
+
+                        if is_payment:
                             cat = "Transferência / Fatura"
                             tipo = "Transferência / Fatura"
+                        elif is_credit:
+                            cat = "Estornos & Devoluções"
+                            tipo = "Receita"
                         else:
                             cat, tipo = categorize(desc, original_tipo="Saída", user_rules=user_rules)
                             

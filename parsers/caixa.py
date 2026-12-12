@@ -1,3 +1,4 @@
+import hashlib
 import re
 from datetime import datetime
 from typing import List
@@ -142,7 +143,9 @@ class CaixaParser:
                 documento=f"{nr_doc} {hora}".strip(),
                 arquivo_origem=file_path
             )
-            t.id = t.generate_id()
+            desc_norm = re.sub(r"[^a-z0-9]", "", descricao.lower())
+            raw_id = f"Caixa Econômica|Conta Corrente|{data_iso}|{hora}|{desc_norm}|{valor:.2f}|{tipo}"
+            t.id = hashlib.sha256(raw_id.encode("utf-8")).hexdigest()
             txs.append(t)
 
         return txs

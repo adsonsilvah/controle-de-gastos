@@ -264,20 +264,26 @@ def build_forecast_and_comparison(
         if pd.isna(benef_mensal):
             benef_mensal = 0.0
 
-    # INSS médio em folha (média dos últimos 3 contracheques ou lançamentos de INSS)
+    # INSS médio em folha (média dos últimos 3 contracheques mensais, ignorando 13º salário)
     if not include_inss:
         inss_mensal = 0.0
     else:
         inss_vals = []
         if contracheques:
             cc_sorted = sorted(contracheques, key=lambda c: str(c.get("data_pagamento", "")), reverse=True)
-            inss_vals = [float(c["inss_desconto"]) for c in cc_sorted if float(c.get("inss_desconto") or 0) > 0][:3]
+            inss_vals = [
+                float(c["inss_desconto"])
+                for c in cc_sorted
+                if float(c.get("inss_desconto") or 0) > 0
+                and not any(k in str(c.get("referencia", "")).lower() for k in ("13º", "13o", "13sal"))
+            ][:3]
         if inss_vals:
             inss_mensal = round(sum(inss_vals) / len(inss_vals), 2)
         else:
             inss_df = df_all[
                 (df_all["tipo_movimentacao"] == "Despesa")
                 & (df_all["categoria"] == "Impostos & INSS (Folha)")
+                & (~df_all["descricao"].str.contains(r"13º|13sal", case=False, na=False, regex=True))
             ]
             if not inss_df.empty:
                 by_m = inss_df.groupby("mes_ano")["valor"].sum().sort_index(ascending=False).head(3)

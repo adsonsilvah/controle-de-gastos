@@ -1447,7 +1447,7 @@ class FinanzasWindow(QMainWindow):
         if not self.df_cc.empty and mes:
             cc_match = self.df_cc[self.df_cc["data_pagamento"].str.startswith(mes)]
             if not cc_match.empty:
-                sal_padrao = float(cc_match.iloc[0]["salario_liquido"])
+                sal_padrao = round(float(cc_match["salario_liquido"].sum()), 2)
         self.spn_renda_base.blockSignals(True)
         self.spn_renda_base.setValue(sal_padrao)
         self.spn_renda_base.blockSignals(False)
