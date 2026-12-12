@@ -481,7 +481,7 @@ class FinanzasWindow(QMainWindow):
         tb_layout.addWidget(btn_manual)
 
         btn_import = QPushButton("Importar arquivo")
-        btn_import.clicked.connect(self.import_file_dialog)
+        btn_import.clicked.connect(lambda: self.import_file_dialog())
         tb_layout.addWidget(btn_import)
 
         self.btn_sync = QPushButton("Sincronizar")
@@ -501,6 +501,7 @@ class FinanzasWindow(QMainWindow):
         self.tabs.addTab(self._build_tab_planejamento(), "Planejamento")
         self.tabs.addTab(self._build_tab_cartoes(), "Cartões && Fixos")
         self.tabs.addTab(self._build_tab_extrato(), "Extrato")
+        self.tabs.addTab(self._build_tab_checklist(), "Checklist")
         self.tabs.addTab(self._build_tab_config(), "Configurações")
 
         cw_layout.addWidget(self.tabs)
@@ -848,7 +849,60 @@ class FinanzasWindow(QMainWindow):
         return w
 
     # ----------------------------------------------------------
-    # ABA 5: CONFIGURAÇÕES
+    # ABA 5: CHECKLIST DE DADOS
+    # ----------------------------------------------------------
+    def _build_tab_checklist(self) -> QWidget:
+        w = QWidget()
+        layout = QVBoxLayout(w)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(12)
+
+        ctrl = QHBoxLayout()
+        ctrl.addWidget(QLabel("Mês de referência:"))
+        self.cmb_chk_month = QComboBox()
+        self.cmb_chk_month.setMinimumWidth(110)
+        self.cmb_chk_month.currentIndexChanged.connect(self._refresh_checklist_tab)
+        ctrl.addWidget(self.cmb_chk_month)
+        ctrl.addStretch()
+
+        btn_reval = QPushButton("Revalidar")
+        btn_reval.clicked.connect(self.reload_data)
+        ctrl.addWidget(btn_reval)
+
+        btn_sync_chk = QPushButton("Sincronizar pasta dados/")
+        btn_sync_chk.setObjectName("PrimaryButton")
+        btn_sync_chk.clicked.connect(lambda: self.start_sync(force_reload=False))
+        ctrl.addWidget(btn_sync_chk)
+        layout.addLayout(ctrl)
+
+        k_row = QHBoxLayout()
+        k_row.setSpacing(12)
+        self.kpi_chk_score = MetricCard("Completude do mês")
+        self.kpi_chk_pending = MetricCard("Pendências")
+        self.kpi_chk_files = MetricCard("Fontes no mês")
+        for c in (self.kpi_chk_score, self.kpi_chk_pending, self.kpi_chk_files):
+            k_row.addWidget(c)
+        layout.addLayout(k_row)
+
+        self.pb_chk_progress = QProgressBar()
+        self.pb_chk_progress.setRange(0, 100)
+        self.pb_chk_progress.setTextVisible(False)
+        self.pb_chk_progress.setFixedHeight(8)
+        layout.addWidget(self.pb_chk_progress)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        inner = QWidget()
+        self.chk_sections_layout = QVBoxLayout(inner)
+        self.chk_sections_layout.setContentsMargins(0, 2, 0, 8)
+        self.chk_sections_layout.setSpacing(12)
+        scroll.setWidget(inner)
+        layout.addWidget(scroll, 1)
+        return w
+
+    # ----------------------------------------------------------
+    # ABA 6: CONFIGURAÇÕES
     # ----------------------------------------------------------
     def _build_tab_config(self) -> QWidget:
         scroll = QScrollArea()
@@ -1002,6 +1056,13 @@ class FinanzasWindow(QMainWindow):
         if vavt_total == 0:
             self.chk_div_vavt.setChecked(False)
 
+        cur_chk_m = self.cmb_chk_month.currentText()
+        chk_months = sorted({datetime.now().strftime("%Y-%m"), *meses}, reverse=True)
+        self.cmb_chk_month.clear()
+        self.cmb_chk_month.addItems(chk_months)
+        if cur_chk_m and cur_chk_m in chk_months:
+            self.cmb_chk_month.setCurrentText(cur_chk_m)
+
         cur_div_m = self.cmb_div_month.currentText()
         if not self.df_all.empty and "conta_tipo" in self.df_all.columns:
             cc_m = self.df_all[self.df_all["conta_tipo"] == "Conta Corrente"]["mes_ano"]
@@ -1054,6 +1115,7 @@ class FinanzasWindow(QMainWindow):
         self._refresh_patrimonio_tab()
         self._refresh_cards_tab()
         self._refresh_extrato_tab()
+        self._refresh_checklist_tab()
 
     # ----------------------------------------------------------
     # ATUALIZAÇÃO: RESUMO
@@ -1529,6 +1591,7 @@ class FinanzasWindow(QMainWindow):
                 spn_meta.value(),
             )
             self._refresh_patrimonio_tab()
+            self._refresh_checklist_tab()
             self.status_bar.showMessage(f"'{txt_nome.text().strip()}' salvo.", 4000)
 
     def open_remove_patrimonio_dialog(self):
@@ -1554,6 +1617,7 @@ class FinanzasWindow(QMainWindow):
         if dlg.exec() == QDialog.Accepted:
             database.delete_patrimonio_meta(id_map[cmb.currentText()])
             self._refresh_patrimonio_tab()
+            self._refresh_checklist_tab()
 
     # ----------------------------------------------------------
     # ATUALIZAÇÃO: CARTÕES & FIXOS
@@ -1662,11 +1726,7 @@ class FinanzasWindow(QMainWindow):
             self.lbl_cc_summary.setText("Nenhum contracheque importado.")
             self.tbl_cc.setRowCount(0)
 
-        conn = database.get_connection()
-        c = conn.cursor()
-        c.execute("SELECT caminho, status, total_transacoes, processado_em FROM arquivos_processados ORDER BY caminho ASC")
-        files = [dict(r) for r in c.fetchall()]
-        conn.close()
+        files = database.get_processed_files()
 
         self.tbl_files.setSortingEnabled(False)
         self.tbl_files.setRowCount(len(files))
@@ -1676,6 +1736,130 @@ class FinanzasWindow(QMainWindow):
             self.tbl_files.setItem(idx, 2, NumericTableItem(str(f["total_transacoes"]), float(f["total_transacoes"])))
             self.tbl_files.setItem(idx, 3, QTableWidgetItem(str(f["processado_em"])))
         self.tbl_files.setSortingEnabled(True)
+
+    # ----------------------------------------------------------
+    # ATUALIZAÇÃO: CHECKLIST DE DADOS
+    # ----------------------------------------------------------
+    def _refresh_checklist_tab(self):
+        if self._building:
+            return
+        ref_m = self.cmb_chk_month.currentText() or datetime.now().strftime("%Y-%m")
+        cc_list = self.df_cc.to_dict("records") if not self.df_cc.empty else []
+        res = analytics.evaluate_data_checklist(
+            df_all=self.df_all,
+            contracheques=cc_list,
+            processed_files=database.get_processed_files(),
+            custom_fixed=database.get_custom_fixed_expenses(),
+            patrimonio_metas=database.get_patrimonio_metas(),
+            user_rules=database.get_user_rules(),
+            custom_forecasts=database.get_custom_forecasts(),
+            configs=database.get_all_configs(),
+            ref_month=ref_m,
+        )
+        p = self._p()
+        score = res["score_pct"]
+        score_color = p["income"] if score >= 80 else ("#d97706" if score >= 40 else p["expense"])
+        self.kpi_chk_score.set_data(f"{score}%", f"{res['ok_count']} de {res['total_required']} itens ok", value_color=score_color)
+        pend_tot = res["pending_count"] + res["warn_count"]
+        self.kpi_chk_pending.set_data(
+            str(pend_tot),
+            f"{res['pending_count']} obrig. · {res['warn_count']} atenção",
+            value_color=p["expense"] if res["pending_count"] > 0 else ("#d97706" if res["warn_count"] > 0 else p["income"]),
+        )
+        self.kpi_chk_files.set_data(f"{res['sources_ok']}/{res['sources_required']}", f"Referência: {res['ref_month']}")
+        self.pb_chk_progress.setValue(score)
+        self.pb_chk_progress.setStyleSheet(f"QProgressBar::chunk {{ background-color: {score_color}; border-radius: 4px; }}")
+
+        while self.chk_sections_layout.count():
+            it = self.chk_sections_layout.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+
+        badge_styles = {
+            "ok": ("OK", "#0f766e", "#ccfbf1") if self.theme == "light" else ("OK", "#5eead4", "#134e4a"),
+            "warn": ("Atenção", "#92400e", "#fef3c7") if self.theme == "light" else ("Atenção", "#fde68a", "#451a03"),
+            "pending": ("Pendente", "#991b1b", "#fee2e2") if self.theme == "light" else ("Pendente", "#fca5a5", "#450a0a"),
+            "info": ("Opcional", p["muted"], p["surface_alt"]),
+        }
+
+        for sec in res["sections"]:
+            card = QFrame()
+            card.setObjectName("Card")
+            c_lay = QVBoxLayout(card)
+            c_lay.setContentsMargins(16, 12, 16, 12)
+            c_lay.setSpacing(8)
+            lbl_sec = QLabel(sec["title"])
+            lbl_sec.setObjectName("SectionTitle")
+            c_lay.addWidget(lbl_sec)
+
+            for idx, item in enumerate(sec["items"]):
+                if idx > 0:
+                    sep = QFrame()
+                    sep.setFixedHeight(1)
+                    sep.setStyleSheet(f"background-color: {p['border']};")
+                    c_lay.addWidget(sep)
+
+                row_w = QWidget()
+                row_l = QHBoxLayout(row_w)
+                row_l.setContentsMargins(0, 4, 0, 4)
+                row_l.setSpacing(12)
+
+                b_txt, b_fg, b_bg = badge_styles.get(item["status"], badge_styles["info"])
+                badge = QLabel(b_txt)
+                badge.setAlignment(Qt.AlignCenter)
+                badge.setFixedWidth(74)
+                badge.setStyleSheet(
+                    f"background-color: {b_bg}; color: {b_fg}; border-radius: 6px; "
+                    "padding: 3px 6px; font-size: 11px; font-weight: 600;"
+                )
+                row_l.addWidget(badge, alignment=Qt.AlignTop)
+
+                txt_col = QVBoxLayout()
+                txt_col.setSpacing(2)
+                lbl_t = QLabel(item["title"])
+                lbl_t.setStyleSheet("font-weight: 600;")
+                lbl_d = QLabel(f"{item['detail']} · {item['impact']}")
+                lbl_d.setObjectName("Muted")
+                lbl_d.setWordWrap(True)
+                txt_col.addWidget(lbl_t)
+                txt_col.addWidget(lbl_d)
+                row_l.addLayout(txt_col, 1)
+
+                btn_act = QPushButton(item["action_label"])
+                btn_act.clicked.connect(lambda checked=False, aid=item["action_id"]: self._handle_checklist_action(aid))
+                row_l.addWidget(btn_act, alignment=Qt.AlignVCenter)
+                c_lay.addWidget(row_w)
+
+            self.chk_sections_layout.addWidget(card)
+        self.chk_sections_layout.addStretch()
+
+    def _handle_checklist_action(self, action_id: str):
+        if action_id.startswith("import:"):
+            self.import_file_dialog(default_folder=action_id.split(":", 1)[1])
+        elif action_id == "plan:previsao":
+            self.tabs.setCurrentIndex(1)
+            self._switch_plan_mode(0)
+            self.open_forecast_dialog()
+        elif action_id == "plan:divisao":
+            self.tabs.setCurrentIndex(1)
+            self._switch_plan_mode(1)
+        elif action_id == "plan:patrimonio":
+            self.tabs.setCurrentIndex(1)
+            self._switch_plan_mode(2)
+            self.open_patrimonio_dialog()
+        elif action_id == "tab:cartoes":
+            self.tabs.setCurrentIndex(2)
+            self.open_add_fixed_dialog()
+        elif action_id == "extrato:Outros Gastos":
+            self.tabs.setCurrentIndex(3)
+            if self.cmb_ext_cat.findText("Outros Gastos") >= 0:
+                self.cmb_ext_cat.setCurrentText("Outros Gastos")
+        elif action_id == "dialog:rule":
+            self.open_rule_dialog()
+        elif action_id == "tab:config":
+            self.tabs.setCurrentIndex(5)
+        elif action_id == "sync":
+            self.start_sync(force_reload=False)
 
     # ==========================================================
     # AÇÕES E DIÁLOGOS
@@ -1813,7 +1997,7 @@ class FinanzasWindow(QMainWindow):
             self.reload_data()
             self.status_bar.showMessage("Transação excluída.", 4000)
 
-    def import_file_dialog(self):
+    def import_file_dialog(self, default_folder: Optional[str] = None):
         file_path, _ = QFileDialog.getOpenFileName(
             self, "Selecionar extrato, fatura ou contracheque", "", "PDF e CSV (*.pdf *.csv)"
         )
@@ -1825,6 +2009,8 @@ class FinanzasWindow(QMainWindow):
         lay = QFormLayout(dlg)
         cmb = QComboBox()
         cmb.addItems(IMPORT_FOLDERS)
+        if isinstance(default_folder, str) and default_folder in IMPORT_FOLDERS:
+            cmb.setCurrentText(default_folder)
         lay.addRow("Arquivo:", QLabel(os.path.basename(file_path)))
         lay.addRow("Pasta de destino:", cmb)
         btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -2095,6 +2281,7 @@ class FinanzasWindow(QMainWindow):
 
     def save_pdf_passwords(self):
         database.set_config("pdf_passwords", self.txt_pdf_pw.text().strip())
+        self._refresh_checklist_tab()
         self.status_bar.showMessage("Senhas de PDF salvas.", 4000)
 
     def backup_db_dialog(self):
