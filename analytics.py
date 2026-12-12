@@ -477,3 +477,224 @@ def get_upcoming_bills(
 
     alerts.sort(key=lambda x: (x["dias_restantes"], -x["valor"]))
     return alerts
+
+
+def evaluate_data_checklist(
+    df_all: pd.DataFrame,
+    contracheques: List[Dict],
+    processed_files: List[Dict],
+    custom_fixed: List[Dict],
+    patrimonio_metas: List[Dict],
+    user_rules: Dict,
+    custom_forecasts: Dict,
+    configs: Dict[str, str],
+    ref_month: Optional[str] = None,
+) -> Dict:
+    """
+    Audita a completude dos arquivos, configurações, planejamento e qualidade dos dados
+    para o mês de referência, retornando métricas e itens acionáveis por seção.
+    """
+    ref_m = ref_month or date.today().strftime("%Y-%m")
+    df_valid = df_all if df_all is not None else pd.DataFrame()
+    if not df_valid.empty and "mes_ano" not in df_valid.columns:
+        df_valid = df_valid.copy()
+        df_valid["mes_ano"] = df_valid["data"].astype(str).str.slice(0, 7)
+
+    # 1. Arquivos e fontes do mês
+    sec1_items = []
+    source_specs = [
+        ("bb", "Banco do Brasil (.csv)", "banco", "Banco do Brasil", "import:banco do brasil", False, "Extrato de conta corrente (Pix, débito e saldo)."),
+        ("nubank", "Nubank (.csv)", "banco", "Nubank", "import:nubank", False, "Fatura do cartão e compras parceladas."),
+        ("inter", "Banco Inter (.pdf)", "banco", "Banco Inter", "import:inter", False, "Fatura do cartão Inter e assinaturas."),
+        ("atacadao", "Cartão Atacadão (.pdf)", "banco", "Cartão Atacadão", "import:atacadao", False, "Fatura protegida por senha e anuidade."),
+        ("caixa", "Caixa Econômica (.pdf OCR)", "banco", "Caixa Econômica", "import:caixa", False, "Movimentações da conta Caixa."),
+        ("mercadopago", "Mercado Pago (.pdf)", "banco", "Mercado Pago", "import:mercado pago", True, "Extrato de conta e rendimentos (quando houver)."),
+        ("boletos", "Boletos Bancários (.pdf)", "conta_tipo", "Boleto", "import:boletos", True, "Alimenta alertas automáticos de vencimento."),
+    ]
+    for sid, title, col, match_val, action_id, optional, impact in source_specs:
+        sub = df_valid[df_valid[col] == match_val] if not df_valid.empty else pd.DataFrame()
+        sub_m = sub[sub["mes_ano"] == ref_m] if not sub.empty else pd.DataFrame()
+        if not sub_m.empty:
+            status = "ok"
+            detail = f"{len(sub_m)} lançamento(s) registrado(s) em {ref_m}."
+        elif not sub.empty:
+            last_m = str(sub["mes_ano"].max())
+            status = "info" if optional else "warn"
+            detail = f"Sem dados em {ref_m} (último registro em {last_m})."
+        else:
+            status = "info" if optional else "pending"
+            detail = "Nenhum arquivo importado até o momento."
+        sec1_items.append({
+            "id": sid, "title": title, "status": status, "optional": optional,
+            "detail": detail, "impact": impact, "action_id": action_id, "action_label": "Importar",
+        })
+
+    # Contracheque / Salário
+    cc_list = contracheques or []
+    cc_m = [c for c in cc_list if str(c.get("data_pagamento", "")).startswith(ref_m)]
+    if cc_m:
+        cc_st, cc_det = "ok", f"Contracheque importado (ref. {cc_m[0].get('referencia', ref_m)})."
+    elif cc_list:
+        last_cc = max(str(c.get("data_pagamento", ""))[:7] for c in cc_list)
+        cc_st, cc_det = "warn", f"Sem pagamento registrado em {ref_m} (último em {last_cc})."
+    else:
+        cc_st, cc_det = "pending", "Nenhum demonstrativo de pagamento importado."
+    sec1_items.insert(6, {
+        "id": "salario", "title": "Contracheque / Salário (.pdf)", "status": cc_st, "optional": False,
+        "detail": cc_det, "impact": "Calcula INSS, FGTS, base da divisão e evita duplicar salário do BB.",
+        "action_id": "import:salario", "action_label": "Importar",
+    })
+
+    # 2. Configurações, metas e contas fixas
+    sec2_items = []
+    ben_on = configs.get("beneficios_ativos", "1") == "1"
+    try:
+        va_v = float(configs.get("vale_alimentacao_valor", "0").replace(",", "."))
+        vt_v = float(configs.get("vale_transporte_valor", "0").replace(",", "."))
+    except ValueError:
+        va_v, vt_v = 0.0, 0.0
+    if not ben_on:
+        ben_st, ben_det = "info", "Lançamento automático de VA/VT desativado."
+    elif va_v + vt_v > 0:
+        ben_st, ben_det = "ok", f"Ativo: R$ {va_v + vt_v:,.2f}/mês (VA R$ {va_v:,.2f} + VT R$ {vt_v:,.2f})."
+    else:
+        ben_st, ben_det = "warn", "Benefícios ativos, mas com valor total R$ 0,00."
+    sec2_items.append({
+        "id": "beneficios", "title": "Benefícios mensais (VA / VT)", "status": ben_st, "optional": (not ben_on),
+        "detail": ben_det, "impact": "Gera créditos/consumos automáticos no dia 01 e compõe a previsão.",
+        "action_id": "tab:config", "action_label": "Configurar",
+    })
+
+    pws = [p.strip() for p in configs.get("pdf_passwords", "").split(",") if p.strip()]
+    sec2_items.append({
+        "id": "pdf_pw", "title": "Senhas de PDF (Atacadão / Inter)",
+        "status": "ok" if pws else "warn", "optional": False,
+        "detail": f"{len(pws)} senha(s) salva(s)." if pws else "Nenhuma senha cadastrada.",
+        "impact": "Necessária para abrir faturas protegidas automaticamente.",
+        "action_id": "tab:config", "action_label": "Configurar",
+    })
+
+    try:
+        sal_base = float(configs.get("salario_base_planejamento", "0").replace(",", "."))
+    except ValueError:
+        sal_base = 0.0
+    sec2_items.append({
+        "id": "sal_base", "title": "Salário base de planejamento",
+        "status": "ok" if sal_base > 0 else "warn", "optional": False,
+        "detail": f"R$ {sal_base:,.2f} configurado como fallback." if sal_base > 0 else "Valor não definido.",
+        "impact": "Usado na Divisão do Salário quando o mês ainda não tem contracheque.",
+        "action_id": "plan:divisao", "action_label": "Abrir divisão",
+    })
+
+    n_pat = len(patrimonio_metas or [])
+    sec2_items.append({
+        "id": "patrimonio", "title": "Metas & Patrimônio",
+        "status": "ok" if n_pat > 0 else "pending", "optional": False,
+        "detail": f"{n_pat} reserva(s)/meta(s) cadastrada(s)." if n_pat > 0 else "Nenhuma reserva ou meta cadastrada.",
+        "impact": "Sem reservas cadastradas, o Patrimônio Total considera apenas o FGTS.",
+        "action_id": "plan:patrimonio", "action_label": "Cadastrar",
+    })
+
+    n_fix = len(custom_fixed or [])
+    sec2_items.append({
+        "id": "fixos", "title": "Gastos fixos manuais & vencimentos",
+        "status": "ok" if n_fix > 0 else "pending", "optional": False,
+        "detail": f"{n_fix} conta(s) fixa(s) cadastrada(s)." if n_fix > 0 else "Nenhuma conta fixa manual cadastrada.",
+        "impact": "Entra na projeção futura e dispara alertas de vencimento.",
+        "action_id": "tab:cartoes", "action_label": "Cadastrar",
+    })
+
+    fc_dict = custom_forecasts or {}
+    has_fc = (ref_m in fc_dict) or (len(fc_dict) > 0)
+    sec2_items.append({
+        "id": "orcamento", "title": "Metas manuais de orçamento",
+        "status": "ok" if has_fc else "info", "optional": True,
+        "detail": f"Meta manual definida para {ref_m}." if ref_m in fc_dict else ("Usando projeção automática." if not fc_dict else f"{len(fc_dict)} mês(es) com meta manual."),
+        "impact": "Substitui a projeção automática no comparativo Previsto vs Realizado.",
+        "action_id": "plan:previsao", "action_label": "Ajustar meta",
+    })
+
+    # 3. Qualidade e saneamento dos dados
+    sec3_items = []
+    scope_df = df_valid[df_valid["mes_ano"] == ref_m] if not df_valid.empty else pd.DataFrame()
+    scope_lbl = ref_m
+    if scope_df.empty and not df_valid.empty:
+        scope_df = df_valid
+        scope_lbl = "toda a base"
+    uncat = scope_df[
+        (scope_df["tipo_movimentacao"].isin(["Despesa", "Receita"]))
+        & (scope_df["categoria"].isin(["Outros Gastos", "Outras Receitas"]))
+    ] if not scope_df.empty else pd.DataFrame()
+    if uncat.empty:
+        unc_st, unc_det = "ok", f"Nenhum lançamento genérico em {scope_lbl}."
+    else:
+        unc_st = "warn"
+        unc_det = f"{len(uncat)} lançamento(s) (R$ {float(uncat['valor'].sum()):,.2f}) em {scope_lbl} sem categoria específica."
+    sec3_items.append({
+        "id": "uncat", "title": "Lançamentos em Outros Gastos / Receitas", "status": unc_st, "optional": False,
+        "detail": unc_det, "impact": "Melhora a precisão dos gráficos por categoria e da Divisão do Salário.",
+        "action_id": "extrato:Outros Gastos", "action_label": "Revisar extrato",
+    })
+
+    n_rules = len(user_rules or {})
+    sec3_items.append({
+        "id": "regras", "title": "Regras customizadas de categorização",
+        "status": "ok" if n_rules > 0 else "info", "optional": True,
+        "detail": f"{n_rules} regra(s) salva(s)." if n_rules > 0 else "Nenhuma regra personalizada salva.",
+        "impact": "Automatiza a classificação de novos extratos e transferências.",
+        "action_id": "dialog:rule", "action_label": "Criar regra",
+    })
+
+    bb_m = df_valid[(df_valid["banco"] == "Banco do Brasil") & (df_valid["mes_ano"] == ref_m)] if not df_valid.empty else pd.DataFrame()
+    dup_sal = bb_m[
+        (bb_m["tipo_movimentacao"] == "Receita")
+        & (bb_m["descricao"].str.contains("sal[aá]rio|transfer[eê]ncia recebida", case=False, na=False, regex=True))
+    ] if not bb_m.empty else pd.DataFrame()
+    if not cc_m and not bb_m.empty:
+        rec_st, rec_det = "warn", f"Há extrato do BB em {ref_m}, mas o contracheque do mês ainda não foi importado."
+    elif cc_m and not dup_sal.empty:
+        rec_st, rec_det = "warn", f"{len(dup_sal)} possível(is) repasse(s) de salário no BB ainda como Receita em {ref_m}."
+    else:
+        rec_st, rec_det = "ok", f"Sem duplicidade detectada entre BB e Contracheque em {ref_m}."
+    sec3_items.append({
+        "id": "reconciliacao", "title": "Reconciliação Salário (BB × Contracheque)", "status": rec_st, "optional": False,
+        "detail": rec_det, "impact": "Evita contar o salário líquido em dobro nas receitas do mês.",
+        "action_id": "sync", "action_label": "Sincronizar",
+    })
+
+    err_files = [f for f in (processed_files or []) if f.get("status") != "OK"]
+    sec3_items.append({
+        "id": "integridade", "title": "Integridade dos arquivos processados",
+        "status": "ok" if not err_files else "pending", "optional": False,
+        "detail": f"{len(processed_files or [])} arquivo(s) processado(s) sem erro." if not err_files else f"{len(err_files)} arquivo(s) com falha.",
+        "impact": "Garante que nenhum extrato ou fatura falhou silenciosamente.",
+        "action_id": "tab:config", "action_label": "Ver arquivos",
+    })
+
+    sections = [
+        {"id": "arquivos", "title": "1. Arquivos e fontes do mês", "items": sec1_items},
+        {"id": "config_planejamento", "title": "2. Configurações, metas e contas fixas", "items": sec2_items},
+        {"id": "qualidade", "title": "3. Qualidade e saneamento dos dados", "items": sec3_items},
+    ]
+
+    req_items = [it for sec in sections for it in sec["items"] if not it["optional"]]
+    ok_count = sum(1 for it in req_items if it["status"] == "ok")
+    warn_count = sum(1 for it in req_items if it["status"] == "warn")
+    pending_count = sum(1 for it in req_items if it["status"] == "pending")
+    total_req = len(req_items)
+    score_pct = int(round((ok_count / total_req) * 100)) if total_req else 100
+
+    src_req = [it for it in sec1_items if not it["optional"]]
+    sources_ok = sum(1 for it in src_req if it["status"] == "ok")
+
+    return {
+        "ref_month": ref_m,
+        "score_pct": score_pct,
+        "ok_count": ok_count,
+        "warn_count": warn_count,
+        "pending_count": pending_count,
+        "total_required": total_req,
+        "sources_ok": sources_ok,
+        "sources_required": len(src_req),
+        "sections": sections,
+    }

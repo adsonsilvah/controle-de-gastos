@@ -524,6 +524,25 @@ def get_benefits_monthly_total() -> float:
 
     return round(_parse_val("vale_alimentacao_valor") + _parse_val("vale_transporte_valor"), 2)
 
+def get_processed_files() -> List[Dict]:
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT caminho, tamanho, mtime, status, total_transacoes, processado_em "
+        "FROM arquivos_processados ORDER BY caminho ASC"
+    )
+    rows = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return rows
+
+def get_all_configs() -> Dict[str, str]:
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT chave, valor FROM configuracoes")
+    res = {r["chave"]: r["valor"] for r in cursor.fetchall()}
+    conn.close()
+    return res
+
 def get_config(key: str, default: str = "") -> str:
     conn = get_connection()
     cursor = conn.cursor()
