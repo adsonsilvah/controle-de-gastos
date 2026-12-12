@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import shutil
 import subprocess
@@ -317,6 +318,46 @@ def fmt_brl(val: float) -> str:
     return f"R$ {val:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def collect_importable_files(src_dir: str) -> list[str]:
+    """Lista recursivamente arquivos .pdf e .csv em uma pasta."""
+    found = []
+    for root_dir, _, filenames in os.walk(src_dir):
+        for fname in filenames:
+            if fname.lower().endswith((".pdf", ".csv")):
+                found.append(os.path.join(root_dir, fname))
+    return sorted(found)
+
+
+def import_folder_to_dados(
+    src_dir: str,
+    dest_name: str,
+    base_dados: str = "dados",
+    overwrite: bool = True,
+) -> dict:
+    """Copia arquivos .pdf e .csv de uma pasta externa para dados/<dest_name>/."""
+    fallback = os.path.basename(os.path.normpath(src_dir)) or "importados"
+    safe_name = re.sub(r"[\\/]+", "_", (dest_name or "").strip()).strip(".") or fallback
+    dest_dir = os.path.join(base_dados, safe_name)
+    files = collect_importable_files(src_dir)
+    copied = 0
+    skipped = 0
+
+    for full_src in files:
+        rel = os.path.relpath(full_src, src_dir)
+        full_dst = os.path.join(dest_dir, rel)
+        if os.path.abspath(full_src) == os.path.abspath(full_dst):
+            skipped += 1
+            continue
+        if not overwrite and os.path.exists(full_dst):
+            skipped += 1
+            continue
+        os.makedirs(os.path.dirname(full_dst), exist_ok=True)
+        shutil.copy2(full_src, full_dst)
+        copied += 1
+
+    return {"dest_dir": dest_dir, "found": len(files), "copied": copied, "skipped": skipped}
+
+
 class SyncWorker(QThread):
     finished = Signal(dict)
     failed = Signal(str)
@@ -483,6 +524,10 @@ class FinanzasWindow(QMainWindow):
         btn_import = QPushButton("Importar arquivo")
         btn_import.clicked.connect(lambda: self.import_file_dialog())
         tb_layout.addWidget(btn_import)
+
+        btn_import_folder = QPushButton("Importar pasta")
+        btn_import_folder.clicked.connect(lambda: self.import_folder_dialog())
+        tb_layout.addWidget(btn_import_folder)
 
         self.btn_sync = QPushButton("Sincronizar")
         self.btn_sync.setObjectName("PrimaryButton")
@@ -868,6 +913,10 @@ class FinanzasWindow(QMainWindow):
         btn_reval = QPushButton("Revalidar")
         btn_reval.clicked.connect(self.reload_data)
         ctrl.addWidget(btn_reval)
+
+        btn_imp_pasta_chk = QPushButton("Importar pasta")
+        btn_imp_pasta_chk.clicked.connect(lambda: self.import_folder_dialog())
+        ctrl.addWidget(btn_imp_pasta_chk)
 
         btn_sync_chk = QPushButton("Sincronizar pasta dados/")
         btn_sync_chk.setObjectName("PrimaryButton")
@@ -2022,6 +2071,49 @@ class FinanzasWindow(QMainWindow):
             target_dir = os.path.join("dados", cmb.currentText())
             os.makedirs(target_dir, exist_ok=True)
             shutil.copy2(file_path, os.path.join(target_dir, os.path.basename(file_path)))
+            self.start_sync(force_reload=False)
+
+    def import_folder_dialog(self):
+        src_dir = QFileDialog.getExistingDirectory(self, "Selecionar pasta com extratos e faturas")
+        if not src_dir:
+            return
+        files = collect_importable_files(src_dir)
+        if not files:
+            QMessageBox.information(
+                self, "Importar pasta", "Nenhum arquivo .pdf ou .csv encontrado na pasta selecionada."
+            )
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Importar pasta")
+        lay = QFormLayout(dlg)
+
+        txt_dest = QLineEdit(os.path.basename(os.path.normpath(src_dir)) or "importados")
+        chk_overwrite = QCheckBox("Substituir arquivos com mesmo nome")
+        chk_overwrite.setChecked(True)
+
+        lbl_src = QLabel(src_dir)
+        lbl_src.setWordWrap(True)
+        lay.addRow("Pasta de origem:", lbl_src)
+        lay.addRow("Arquivos encontrados:", QLabel(f"{len(files)} arquivo(s) (.pdf / .csv)"))
+        lay.addRow("Pasta em dados/:", txt_dest)
+        lay.addRow("", chk_overwrite)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        lay.addRow(btns)
+
+        if dlg.exec() == QDialog.Accepted:
+            res = import_folder_to_dados(
+                src_dir,
+                txt_dest.text(),
+                base_dados="dados",
+                overwrite=chk_overwrite.isChecked(),
+            )
+            self.status_bar.showMessage(
+                f"{res['copied']} arquivo(s) copiado(s) para {res['dest_dir']}. Sincronizando...", 5000
+            )
             self.start_sync(force_reload=False)
 
     def open_forecast_dialog(self):

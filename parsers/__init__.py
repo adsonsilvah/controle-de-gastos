@@ -1,5 +1,4 @@
 import os
-import glob
 from typing import List, Dict
 from .base import Transaction
 from .nubank import NubankParser
@@ -19,51 +18,69 @@ def detect_and_parse(file_path: str, passwords: List[str] = None, user_rules: di
     path_lower = file_path.lower()
     passwords = passwords or [""]
     
-    # 1. Detecção por pasta
-    if "nubank" in path_lower:
-        if file_path.endswith(".csv"):
-            return NubankParser.parse(file_path, user_rules=user_rules)
-    elif "inter" in path_lower:
-        if file_path.endswith(".pdf"):
-            return BancoInterParser.parse(file_path, passwords=passwords, user_rules=user_rules)
-    elif "banco do brasil" in path_lower or "/bb/" in path_lower:
-        if file_path.endswith(".csv"):
-            return BancoDoBrasilParser.parse(file_path, user_rules=user_rules)
-    elif "salario" in path_lower or "contracheque" in path_lower or "demonstrativo" in path_lower:
-        if file_path.endswith(".pdf"):
-            txs, meta = SalarioParser.parse_full(file_path, user_rules=user_rules)
+    # 1. Detecção por pasta/nome (só retorna se extrair transações; senão segue para fallback por conteúdo)
+    if "nubank" in path_lower and path_lower.endswith(".csv"):
+        txs = NubankParser.parse(file_path, user_rules=user_rules)
+        if txs:
+            return txs
+    elif "inter" in path_lower and path_lower.endswith(".pdf"):
+        txs = BancoInterParser.parse(file_path, passwords=passwords, user_rules=user_rules)
+        if txs:
+            return txs
+    elif ("banco do brasil" in path_lower or "/bb/" in path_lower) and path_lower.endswith(".csv"):
+        txs = BancoDoBrasilParser.parse(file_path, user_rules=user_rules)
+        if txs:
+            return txs
+    elif any(k in path_lower for k in ("salario", "salário", "contracheque", "demonstrativo")) and path_lower.endswith(".pdf"):
+        txs, meta = SalarioParser.parse_full(file_path, user_rules=user_rules)
+        if txs:
             if meta:
                 database.save_contracheque(meta)
             return txs
-    elif "atacadao" in path_lower:
-        if file_path.endswith(".pdf"):
-            return AtacadaoParser.parse(file_path, passwords=passwords, user_rules=user_rules)
-    elif "caixa" in path_lower:
-        if file_path.endswith(".pdf"):
-            return CaixaParser.parse(file_path, user_rules=user_rules)
-    elif "mercado pago" in path_lower or "mercadopago" in path_lower:
-        if file_path.endswith(".pdf"):
-            return MercadoPagoParser.parse(file_path, user_rules=user_rules)
+    elif ("atacadao" in path_lower or "atacadão" in path_lower) and path_lower.endswith(".pdf"):
+        txs = AtacadaoParser.parse(file_path, passwords=passwords, user_rules=user_rules)
+        if txs:
+            return txs
+    elif "caixa" in path_lower and path_lower.endswith(".pdf"):
+        txs = CaixaParser.parse(file_path, user_rules=user_rules)
+        if txs:
+            return txs
+    elif ("mercado pago" in path_lower or "mercadopago" in path_lower) and path_lower.endswith(".pdf"):
+        txs = MercadoPagoParser.parse(file_path, user_rules=user_rules)
+        if txs:
+            return txs
 
-    # 2. Detecção por conteúdo do arquivo caso o caminho não seja específico
-    if file_path.endswith(".csv"):
+    # 2. Detecção por conteúdo do arquivo caso o caminho/nome não seja específico
+    if path_lower.endswith(".csv"):
         try:
             with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
                 head = f.read(1024)
             if "date,title,amount" in head:
-                return NubankParser.parse(file_path, user_rules=user_rules)
+                txs = NubankParser.parse(file_path, user_rules=user_rules)
+                if txs:
+                    return txs
             elif "Tipo Lançamento" in head or "Lançamento" in head or "Extrato conta corrente" in file_path:
-                return BancoDoBrasilParser.parse(file_path, user_rules=user_rules)
+                txs = BancoDoBrasilParser.parse(file_path, user_rules=user_rules)
+                if txs:
+                    return txs
         except Exception:
             pass
 
-    if file_path.endswith(".pdf"):
+    if path_lower.endswith(".pdf"):
         # Tenta Demonstrativo de Pagamento (Salário)
         try:
             txs, meta = SalarioParser.parse_full(file_path, user_rules=user_rules)
             if txs and meta:
                 database.save_contracheque(meta)
                 return txs
+        except Exception:
+            pass
+
+        # Tenta Banco Inter (fatura cartão)
+        try:
+            ts = BancoInterParser.parse(file_path, passwords=passwords, user_rules=user_rules)
+            if ts:
+                return ts
         except Exception:
             pass
 
@@ -74,7 +91,7 @@ def detect_and_parse(file_path: str, passwords: List[str] = None, user_rules: di
                 return ts
         except Exception:
             pass
-            
+
         # Tenta Mercado Pago
         try:
             ts = MercadoPagoParser.parse(file_path, user_rules=user_rules)
@@ -82,7 +99,7 @@ def detect_and_parse(file_path: str, passwords: List[str] = None, user_rules: di
                 return ts
         except Exception:
             pass
-            
+
         # Tenta Boleto
         try:
             ts = BoletoParser.parse(file_path, user_rules=user_rules)
@@ -90,8 +107,8 @@ def detect_and_parse(file_path: str, passwords: List[str] = None, user_rules: di
                 return ts
         except Exception:
             pass
-            
-        # Tenta Caixa por OCR
+
+        # Tenta Caixa por OCR (último por ser mais pesado)
         try:
             ts = CaixaParser.parse(file_path, user_rules=user_rules)
             if ts:
@@ -120,16 +137,14 @@ def scan_and_ingest_all(base_folder: str = "dados", force_reload: bool = False, 
         "erros": []
     }
     
-    patterns = [
-        os.path.join(base_folder, "**", "*.csv"),
-        os.path.join(base_folder, "**", "*.pdf")
-    ]
-    
     all_files = []
-    for pat in patterns:
-        all_files.extend(glob.glob(pat, recursive=True))
-        
-    all_files = sorted(list(set(all_files)))
+    if os.path.isdir(base_folder):
+        for root_dir, _, filenames in os.walk(base_folder):
+            for fname in filenames:
+                if fname.lower().endswith((".csv", ".pdf")):
+                    all_files.append(os.path.join(root_dir, fname))
+
+    all_files = sorted(set(all_files))
     report["arquivos_verificados"] = len(all_files)
     
     for fpath in all_files:
