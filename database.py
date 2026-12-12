@@ -269,14 +269,17 @@ def reconcile_salaries_and_benefits():
     conn.commit()
 
     if beneficios_ativos:
-        cursor.execute("""
-        SELECT DISTINCT substr(data, 1, 7) as mes_ano
-        FROM transacoes
-        WHERE arquivo_origem != 'SISTEMA_BENEFICIOS_FIXOS'
-          AND substr(data, 1, 7) >= '2026-08'
-        ORDER BY mes_ano ASC
-        """)
-        meses = [r["mes_ano"] for r in cursor.fetchall() if r["mes_ano"]]
+        if min_mes := _get_min_benefits_month(cursor):
+            cursor.execute("""
+            SELECT DISTINCT substr(data, 1, 7) as mes_ano
+            FROM transacoes
+            WHERE arquivo_origem != 'SISTEMA_BENEFICIOS_FIXOS'
+              AND substr(data, 1, 7) >= ?
+            ORDER BY mes_ano ASC
+            """, (min_mes,))
+            meses = [r["mes_ano"] for r in cursor.fetchall() if r["mes_ano"]]
+        else:
+            meses = []
         conn.close()
 
         benef_txs = []
@@ -488,6 +491,38 @@ def get_user_rules() -> Dict[str, Tuple[str, str]]:
     rules = {row["palavra_chave"]: (row["categoria"], row["tipo_movimentacao"]) for row in cursor.fetchall()}
     conn.close()
     return rules
+
+def _get_min_benefits_month(cursor) -> Optional[str]:
+    cursor.execute("""
+    SELECT MIN(substr(data, 1, 7)) as min_mes
+    FROM transacoes
+    WHERE arquivo_origem != 'SISTEMA_BENEFICIOS_FIXOS'
+      AND conta_tipo = 'Conta Corrente'
+    """)
+    row = cursor.fetchone()
+    if row and row["min_mes"]:
+        return row["min_mes"]
+    cursor.execute("""
+    SELECT MIN(substr(data, 1, 7)) as min_mes
+    FROM transacoes
+    WHERE arquivo_origem != 'SISTEMA_BENEFICIOS_FIXOS'
+    """)
+    row = cursor.fetchone()
+    return row["min_mes"] if row and row["min_mes"] else None
+
+def get_benefits_monthly_total() -> float:
+    """Retorna o total mensal configurado de VA + VT (0.0 se benefícios inativos)."""
+    if get_config("beneficios_ativos", "1") != "1":
+        return 0.0
+
+    def _parse_val(key: str) -> float:
+        raw = get_config(key, "0.00").strip().replace(",", ".")
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            return 0.0
+
+    return round(_parse_val("vale_alimentacao_valor") + _parse_val("vale_transporte_valor"), 2)
 
 def get_config(key: str, default: str = "") -> str:
     conn = get_connection()

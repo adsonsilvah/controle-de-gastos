@@ -179,7 +179,9 @@ def build_forecast_and_comparison(
     df_all: pd.DataFrame,
     custom_forecasts: Dict[str, Tuple[float, str]] = None,
     custom_fixed: List[Dict] = None,
-    include_inss: bool = True
+    include_inss: bool = True,
+    contracheques: Optional[List[Dict]] = None,
+    beneficios_mensal: Optional[float] = None,
 ) -> Tuple[pd.DataFrame, Dict]:
     """
     Constrói a tabela completa de Previsão de Gastos e o comparativo 'Previsto vs Realizado'
@@ -203,8 +205,38 @@ def build_forecast_and_comparison(
     if not include_inss:
         desp = desp[desp["categoria"] != "Impostos & INSS (Folha)"]
 
-    # Calcula média mensal histórica dos meses fechados (2026-08, 2026-09, 2026-10)
-    meses_fechados = ["2026-08", "2026-09", "2026-10"]
+    # Determina dinamicamente o primeiro mês completo (início de conta corrente) e meses fechados
+    cc_df = df_all[df_all["conta_tipo"] == "Conta Corrente"] if "conta_tipo" in df_all.columns else pd.DataFrame()
+    if not cc_df.empty:
+        primeiro_mes_completo = str(cc_df["mes_ano"].min())
+    elif not desp.empty:
+        primeiro_mes_completo = str(desp["mes_ano"].min())
+    else:
+        primeiro_mes_completo = str(df_all["mes_ano"].min())
+
+    meses_existentes = sorted([m for m in desp["mes_ano"].unique() if m >= primeiro_mes_completo]) if not desp.empty else []
+    ultimo_mes_dados = meses_existentes[-1] if meses_existentes else date.today().strftime("%Y-%m")
+
+    meses_fechados = [m for m in meses_existentes if m < ultimo_mes_dados]
+    cur_ym = date.today().strftime("%Y-%m")
+    if ultimo_mes_dados in meses_existentes and ultimo_mes_dados < cur_ym:
+        df_last_m = df_all[
+            (df_all["mes_ano"] == ultimo_mes_dados)
+            & (df_all["arquivo_origem"] != "SISTEMA_BENEFICIOS_FIXOS")
+        ]
+        max_day = 0
+        for raw_d in df_last_m["data"].tolist():
+            try:
+                max_day = max(max_day, int(str(raw_d)[8:10]))
+            except (ValueError, IndexError):
+                continue
+        if max_day >= 25:
+            meses_fechados.append(ultimo_mes_dados)
+
+    meses_fechados = meses_fechados[-6:]
+    if not meses_fechados:
+        meses_fechados = list(meses_existentes)
+
     desp_fechados = desp[desp["mes_ano"].isin(meses_fechados)]
 
     # Despesas variáveis = Total dos meses fechados menos parcelas de cartão, benefícios fixos e INSS
@@ -214,23 +246,46 @@ def build_forecast_and_comparison(
             (desp_fechados["categoria"] != "Impostos & INSS (Folha)") &
             (~desp_fechados["descricao"].str.contains(r"\d+/\d+", regex=True))
         )
-        media_variavel = desp_fechados[var_mask].groupby("mes_ano")["valor"].sum().mean()
-        if pd.isna(media_variavel):
-            media_variavel = 1500.0
+        var_rows = desp_fechados[var_mask]
+        if not var_rows.empty:
+            media_variavel = var_rows.groupby("mes_ano")["valor"].sum().mean()
+            media_variavel = 0.0 if pd.isna(media_variavel) else float(media_variavel)
+        else:
+            media_variavel = 0.0
     else:
-        media_variavel = 1500.0
+        media_variavel = 0.0
 
     # Benefícios mensais fixos (VA + VT)
-    benef_mensal = desp[desp["arquivo_origem"] == "SISTEMA_BENEFICIOS_FIXOS"].groupby("mes_ano")["valor"].sum().median()
-    if pd.isna(benef_mensal):
-        benef_mensal = 710.0
+    if beneficios_mensal is not None:
+        benef_mensal = round(max(0.0, float(beneficios_mensal)), 2)
+    else:
+        benef_series = desp[desp["arquivo_origem"] == "SISTEMA_BENEFICIOS_FIXOS"].groupby("mes_ano")["valor"].sum()
+        benef_mensal = float(benef_series.median()) if not benef_series.empty else 0.0
+        if pd.isna(benef_mensal):
+            benef_mensal = 0.0
 
-    # INSS médio em folha
-    inss_mensal = 285.47 if include_inss else 0.0
+    # INSS médio em folha (média dos últimos 3 contracheques ou lançamentos de INSS)
+    if not include_inss:
+        inss_mensal = 0.0
+    else:
+        inss_vals = []
+        if contracheques:
+            cc_sorted = sorted(contracheques, key=lambda c: str(c.get("data_pagamento", "")), reverse=True)
+            inss_vals = [float(c["inss_desconto"]) for c in cc_sorted if float(c.get("inss_desconto") or 0) > 0][:3]
+        if inss_vals:
+            inss_mensal = round(sum(inss_vals) / len(inss_vals), 2)
+        else:
+            inss_df = df_all[
+                (df_all["tipo_movimentacao"] == "Despesa")
+                & (df_all["categoria"] == "Impostos & INSS (Folha)")
+            ]
+            if not inss_df.empty:
+                by_m = inss_df.groupby("mes_ano")["valor"].sum().sort_index(ascending=False).head(3)
+                inss_mensal = round(float(by_m.mean()), 2) if not by_m.empty else 0.0
+            else:
+                inss_mensal = 0.0
 
-    # Lista de meses: de 2026-08 até 6 meses à frente do último mês com lançamento
-    meses_existentes = sorted([m for m in desp["mes_ano"].unique() if m >= "2026-08"])
-    ultimo_mes_dados = meses_existentes[-1] if meses_existentes else "2026-11"
+    # Lista de meses: do primeiro mês completo até 6 meses à frente do último mês com lançamento
     meses_futuros = [add_months(ultimo_mes_dados, i) for i in range(1, 7)]
     todos_meses = sorted(list(set(meses_existentes + meses_futuros)))
 
@@ -283,7 +338,8 @@ def build_forecast_and_comparison(
         "benef_mensal": round(benef_mensal, 2),
         "inss_mensal": round(inss_mensal, 2),
         "media_variavel": round(media_variavel, 2),
-        "ultimo_mes_dados": ultimo_mes_dados
+        "ultimo_mes_dados": ultimo_mes_dados,
+        "meses_base_media": meses_fechados,
     }
 
     return pd.DataFrame(rows), summary_info

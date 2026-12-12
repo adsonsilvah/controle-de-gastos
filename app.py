@@ -316,18 +316,21 @@ with tab_plan:
     if sub_plan == "Previsão mensal":
         custom_forecasts = database.get_custom_forecasts()
         custom_fixed = database.get_custom_fixed_expenses()
-        df_forecast, _ = analytics.build_forecast_and_comparison(
+        df_forecast, fc_info = analytics.build_forecast_and_comparison(
             df_all,
             custom_forecasts=custom_forecasts,
             custom_fixed=custom_fixed,
             include_inss=incluir_inss_despesas,
+            contracheques=database.get_all_contracheques(),
+            beneficios_mensal=database.get_benefits_monthly_total(),
         )
 
         if df_forecast.empty:
             st.info("Sem dados suficientes para projeção.")
         else:
             meses_fc = df_forecast["Mês/Ano"].tolist()
-            default_idx = meses_fc.index("2026-10") if "2026-10" in meses_fc else 0
+            ultimo_fc = fc_info.get("ultimo_mes_dados")
+            default_idx = meses_fc.index(ultimo_fc) if ultimo_fc in meses_fc else 0
             mes_foco = st.selectbox("Mês de referência", meses_fc, index=default_idx)
             row_foco = df_forecast[df_forecast["Mês/Ano"] == mes_foco].iloc[0]
 
@@ -400,12 +403,14 @@ with tab_plan:
                 )
 
     else:
-        meses_plan = (
-            sorted([m for m in df_all["mes_ano"].unique() if m >= "2026-08"], reverse=True)
-            if not df_all.empty
-            else ["2026-10"]
-        )
-        default_m = "2026-10" if "2026-10" in meses_plan else meses_plan[0]
+        if not df_all.empty:
+            cc_m = df_all[df_all["conta_tipo"] == "Conta Corrente"]["mes_ano"]
+            min_plan_m = str(cc_m.min()) if not cc_m.empty else ""
+            all_m = sorted(df_all["mes_ano"].unique(), reverse=True)
+            meses_plan = [m for m in all_m if not min_plan_m or m >= min_plan_m] or all_m
+        else:
+            meses_plan = [datetime.now().strftime("%Y-%m")]
+        default_m = meses_plan[0]
 
         p1, p2, p3 = st.columns([1, 1, 1])
         mes_plan = p1.selectbox("Mês", meses_plan, index=meses_plan.index(default_m))
@@ -418,9 +423,10 @@ with tab_plan:
                 sal_padrao = float(cc_match.iloc[0]["salario_liquido"])
 
         renda_base = p2.number_input("Renda base (R$)", min_value=100.0, value=sal_padrao, step=50.0)
-        incluir_va_vt = p3.checkbox("Incluir VA/VT (+R$ 710)", value=False)
+        vavt_total = database.get_benefits_monthly_total()
+        incluir_va_vt = p3.checkbox(f"Incluir VA/VT (+{fmt_brl(vavt_total)})", value=False, disabled=(vavt_total <= 0))
 
-        renda_efetiva = renda_base + (710.0 if incluir_va_vt else 0.0)
+        renda_efetiva = renda_base + (vavt_total if incluir_va_vt else 0.0)
         regras_div = database.get_income_division()
         df_mes_plan = df_all[df_all["mes_ano"] == mes_plan] if not df_all.empty else pd.DataFrame()
 

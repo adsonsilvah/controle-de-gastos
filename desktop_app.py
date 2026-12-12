@@ -684,7 +684,7 @@ class FinanzasWindow(QMainWindow):
         self.spn_renda_base.valueChanged.connect(self._refresh_division_cards)
         ctrl.addWidget(self.spn_renda_base)
 
-        self.chk_div_vavt = QCheckBox("Incluir VA/VT (+R$ 710)")
+        self.chk_div_vavt = QCheckBox("Incluir VA/VT")
         self.chk_div_vavt.stateChanged.connect(self._refresh_division_cards)
         ctrl.addWidget(self.chk_div_vavt)
 
@@ -996,11 +996,32 @@ class FinanzasWindow(QMainWindow):
         self.txt_pdf_pw.setText(database.get_config("pdf_passwords", ""))
         self.chk_notify_bills.setChecked(database.get_config("notificar_vencimentos", "1") == "1")
 
-        meses_plan = [m for m in meses if m >= "2026-08"] or (meses[:1] if meses else ["2026-10"])
+        vavt_total = database.get_benefits_monthly_total()
+        self.chk_div_vavt.setText(f"Incluir VA/VT (+{fmt_brl(vavt_total)})")
+        self.chk_div_vavt.setEnabled(vavt_total > 0)
+        if vavt_total == 0:
+            self.chk_div_vavt.setChecked(False)
+
+        cur_div_m = self.cmb_div_month.currentText()
+        if not self.df_all.empty and "conta_tipo" in self.df_all.columns:
+            cc_m = self.df_all[self.df_all["conta_tipo"] == "Conta Corrente"]["mes_ano"]
+            min_plan_m = str(cc_m.min()) if not cc_m.empty else ""
+            meses_plan = [m for m in meses if not min_plan_m or m >= min_plan_m] or meses[:1]
+        else:
+            meses_plan = [datetime.now().strftime("%Y-%m")]
         self.cmb_div_month.clear()
         self.cmb_div_month.addItems(meses_plan)
-        if "2026-10" in meses_plan:
-            self.cmb_div_month.setCurrentText("2026-10")
+        if cur_div_m and cur_div_m in meses_plan:
+            self.cmb_div_month.setCurrentText(cur_div_m)
+        else:
+            cc_meses = set()
+            if not self.df_cc.empty and "data_pagamento" in self.df_cc.columns:
+                cc_meses = {str(d)[:7] for d in self.df_cc["data_pagamento"] if d}
+            match_cc = [m for m in meses_plan if m in cc_meses]
+            if match_cc:
+                self.cmb_div_month.setCurrentText(match_cc[0])
+            elif meses_plan:
+                self.cmb_div_month.setCurrentText(meses_plan[0])
         self._building = False
 
         self._on_div_month_changed()
@@ -1214,11 +1235,13 @@ class FinanzasWindow(QMainWindow):
     # ATUALIZAÇÃO: PREVISÃO
     # ----------------------------------------------------------
     def _refresh_forecast_tab(self):
-        self.df_forecast, _ = analytics.build_forecast_and_comparison(
+        self.df_forecast, fc_info = analytics.build_forecast_and_comparison(
             self.df_all,
             custom_forecasts=database.get_custom_forecasts(),
             custom_fixed=database.get_custom_fixed_expenses(),
             include_inss=self.chk_inss.isChecked(),
+            contracheques=self.df_cc.to_dict("records") if not self.df_cc.empty else [],
+            beneficios_mensal=database.get_benefits_monthly_total(),
         )
         cur_m = self.cmb_fc_month.currentText()
         self.cmb_fc_month.blockSignals(True)
@@ -1226,10 +1249,13 @@ class FinanzasWindow(QMainWindow):
         if not self.df_forecast.empty:
             meses_fc = self.df_forecast["Mês/Ano"].tolist()
             self.cmb_fc_month.addItems(meses_fc)
+            ultimo_fc = fc_info.get("ultimo_mes_dados")
             if cur_m in meses_fc:
                 self.cmb_fc_month.setCurrentText(cur_m)
-            elif "2026-10" in meses_fc:
-                self.cmb_fc_month.setCurrentText("2026-10")
+            elif ultimo_fc and ultimo_fc in meses_fc:
+                self.cmb_fc_month.setCurrentText(ultimo_fc)
+            else:
+                self.cmb_fc_month.setCurrentText(meses_fc[0])
         self.cmb_fc_month.blockSignals(False)
 
         self._update_forecast_kpis()
@@ -1326,7 +1352,7 @@ class FinanzasWindow(QMainWindow):
 
         mes = self.cmb_div_month.currentText()
         incluir_vavt = self.chk_div_vavt.isChecked()
-        renda_efetiva = self.spn_renda_base.value() + (710.0 if incluir_vavt else 0.0)
+        renda_efetiva = self.spn_renda_base.value() + (database.get_benefits_monthly_total() if incluir_vavt else 0.0)
         df_mes = self.df_all[self.df_all["mes_ano"] == mes] if not self.df_all.empty else pd.DataFrame()
         df_div = analytics.calculate_income_division(
             df_mes,
